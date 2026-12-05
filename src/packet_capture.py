@@ -1,3 +1,4 @@
+import re
 import threading
 import time
 from typing import Dict, List, Optional, Set
@@ -29,7 +30,9 @@ class PacketCaptureEngine:
         interfaces = {}
         for name, iface in scapy.conf.ifaces.items():
             ip = getattr(iface, 'ip', None)
-            friendly = getattr(iface, 'name', name)
+            friendly = (getattr(iface, 'description', None)
+                        or getattr(iface, 'name', None)
+                        or name)
             if ip:
                 interfaces[name] = f"{friendly} ({ip})"
             else:
@@ -154,36 +157,85 @@ class PacketCaptureEngine:
             "stun_flows": sorted(flows),
         }
 
+    def get_role_breakdown(self) -> Dict[str, List[str]]:
+        """Split the capture into sender / infrastructure / receiver blocks for the GUI."""
+        from src.ip_extractor import IPExtractor
+
+        extractor = IPExtractor()
+        return extractor.split_capture(self.get_stun_packets(), all_packets=self.packets)
+
 
 def get_available_interfaces() -> Dict[str, str]:
     """Module-level function for backward compatibility."""
     return PacketCaptureEngine.get_available_interfaces()
 
 
-def select_best_interface(interfaces: Dict[str, str]) -> Optional[str]:
+def _normalize(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text).lower())
+
+
+_WIFI_KEYS = ("wifi", "wlan", "wireless")
+
+
+def default_gateway_interface() -> Optional[str]:
+    """Name of the interface holding the default route, or None."""
+    try:
+        from scapy.all import conf
+        route = conf.route.route("0.0.0.0")
+        iface, _src, gw = route[0], route[1], route[2]
+        if gw and gw != "0.0.0.0":
+            return str(iface)
+    except Exception:
+        pass
+    return None
+
+
+def select_best_interface(interfaces: Dict[str, str], gateway_hint: Optional[str] = "auto") -> Optional[str]:
     """Pick the interface most likely carrying live user traffic.
 
-    Priority: explicit WiFi/WLAN adapter, then any 192.168.x private IP,
-    then any non-loopback adapter with a real IP. Avoids matching on
-    "192.168." in a hotspot/mobile adapter while a real WiFi adapter exists.
+    Priority: default-gateway adapter, then WiFi/WLAN by normalized name
+    ("Wi-Fi", "WiFi", "WLAN", "wireless" all match), then any 192.168.x
+    private IP, then any non-loopback adapter with a real IP.
     """
     if not interfaces:
         return None
 
-    # 1) Explicit WiFi/WLAN adapter (by description keyword).
+    def usable(desc: str) -> bool:
+        return "0.0.0.0" not in desc and "no IP" not in desc
+
+    if gateway_hint == "auto":
+        gateway_hint = default_gateway_interface()
+
+    # 1) Adapter owning the default route (exact match; GUID containment
+    # only when the hint itself is a GUID path, to avoid substring hits
+    # like "Ethernet" inside "VirtualBox Host-Only Ethernet Adapter").
+    if gateway_hint:
+        gw = _normalize(gateway_hint)
+        if len(gw) >= 3:
+            for iface, desc in interfaces.items():
+                if not usable(desc):
+                    continue
+                if gw == _normalize(iface) or gw == _normalize(desc):
+                    return iface
+            if "{" in gateway_hint:
+                for iface, desc in interfaces.items():
+                    if usable(desc) and gw in _normalize(iface):
+                        return iface
+
+    # 2) WiFi/WLAN/wireless keyword, hyphen- and case-insensitive.
     for iface, desc in interfaces.items():
-        if ("WiFi" in desc or "WLAN" in desc) and "0.0.0.0" not in desc:
+        if usable(desc) and any(k in _normalize(desc) for k in _WIFI_KEYS):
             return iface
 
-    # 2) Any private LAN IP (192.168.x).
+    # 3) Any private LAN IP (192.168.x).
     for iface, desc in interfaces.items():
-        if "192.168." in desc and "0.0.0.0" not in desc:
+        if usable(desc) and "192.168." in desc:
             return iface
 
-    # 3) First non-loopback adapter with a real IP.
+    # 4) First non-loopback adapter with a real IP.
     for iface, desc in interfaces.items():
-        if not iface.startswith("lo") and "0.0.0.0" not in desc and "no IP" not in desc:
+        if not iface.lower().startswith("lo") and usable(desc):
             return iface
 
-    # 4) Last resort.
+    # 5) Last resort.
     return next(iter(interfaces), None)

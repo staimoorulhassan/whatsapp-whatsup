@@ -118,7 +118,7 @@ class TestIPExtractor(unittest.TestCase):
         original_ip = 0xc0a80101  # 192.168.1.1
         xor_ip = original_ip ^ magic_cookie
         
-        ip_bytes = struct.pack("<I", xor_ip)
+        ip_bytes = struct.pack("!I", xor_ip)
         data = b'\x01\x00\x00' + ip_bytes
         
         result = self.extractor._parse_address_attribute(data, is_xor=True)
@@ -128,6 +128,52 @@ class TestIPExtractor(unittest.TestCase):
         """Test extraction from empty packet list"""
         result = self.extractor.extract_ips_from_stun([])
         self.assertEqual(result, [])
+
+    def test_classify_ipv6_and_broadcast_not_target(self):
+        """IPv6 link-local/ULA and limited broadcast must not count as targets."""
+        for ip in ["fe80::1", "fd12:3456::1", "255.255.255.255"]:
+            self.assertEqual(self.extractor.classify_ip(ip), "private")
+
+    @staticmethod
+    def _binding_success(src, dst, mapped_ip, txid=None):
+        cookie = 0x2112a442
+        txid = txid or bytes(range(12))
+        xored = struct.pack("!I", int(ipaddress.IPv4Address(mapped_ip)) ^ cookie)
+        attr = struct.pack("!HH", 0x0020, 8) + b"\x00\x01" + struct.pack("!H", 0) + xored + b"\x00\x00"
+        payload = struct.pack("!HHI", 0x0101, len(attr), cookie) + txid + attr
+        return IP(src=src, dst=dst) / UDP(sport=3478, dport=12345) / Raw(load=payload)
+
+    def test_own_public_ignores_outbound_response(self):
+        """A Binding Success WE send out carries the peer's address, not ours."""
+        out = self._binding_success("192.168.1.42", "8.8.8.8", "203.0.113.9")
+        self.assertEqual(self.extractor.extract_own_public_ip([out]), [])
+
+    def test_own_public_from_inbound_response(self):
+        """A Binding Success addressed to us reveals our reflexive address."""
+        inp = self._binding_success("8.8.8.8", "192.168.1.42", "93.93.93.93")
+        self.assertEqual(self.extractor.extract_own_public_ip([inp]), ["93.93.93.93"])
+
+    def test_split_capture_uses_stun_pool_and_keeps_peer(self):
+        """Peer from a direct packet stays in receiver despite own reflexive."""
+        inp = self._binding_success("8.8.8.8", "192.168.1.42", "93.93.93.93")
+        peer = IP(src="203.0.113.77", dst="192.168.1.42") / UDP(sport=50000, dport=50001) / Raw(load=b"\x80\x00abc")
+        noise = IP(src="198.51.100.9", dst="192.168.1.42") / UDP(sport=443, dport=51000) / Raw(load=b"x")
+        result = self.extractor.split_capture([inp, peer], all_packets=[inp, peer, noise])
+        self.assertIn("203.0.113.77", result["receiver"])
+        self.assertIn("93.93.93.93", result["sender"])
+        self.assertNotIn("198.51.100.9", result["receiver"])
+        self.assertIn("192.168.1.42", result["sender"])
+
+    def test_parse_ipv6_xor_address_with_txid(self):
+        """IPv6 XOR decode must XOR bytes 4:16 with the transaction ID."""
+        cookie = 0x2112a442
+        txid = bytes(range(12))
+        raw = ipaddress.IPv6Address("2001:db8::1").packed
+        xored = bytes(a ^ b for a, b in zip(raw[:4], struct.pack("!I", cookie)))
+        xored += bytes(a ^ b for a, b in zip(raw[4:], txid))
+        data = b"\x02" + b"\x00\x11" + xored
+        result = self.extractor._parse_address_attribute(data, is_xor=True, txid=txid)
+        self.assertEqual(result, "2001:db8::1")
 
     def test_get_most_relevant_ip(self):
         """Test selecting most relevant target IP"""

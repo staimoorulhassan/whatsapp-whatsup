@@ -21,16 +21,8 @@ def sample_interfaces():
 @pytest.fixture
 def best_interface(sample_interfaces):
     """Return the interface select_best_interface would pick."""
-    for iface, desc in sample_interfaces.items():
-        if "WiFi" in desc or "WLAN" in desc:
-            return iface
-    for iface, desc in sample_interfaces.items():
-        if "192.168." in desc:
-            return iface
-    for iface, desc in sample_interfaces.items():
-        if not iface.startswith("lo") and "0.0.0.0" not in desc and "no IP" not in desc:
-            return iface
-    return next(iter(sample_interfaces), None)
+    from src.packet_capture import select_best_interface
+    return select_best_interface(sample_interfaces, gateway_hint=None)
 
 
 @pytest.fixture

@@ -37,19 +37,11 @@ def resolve_interface(interface: Optional[str]) -> str:
     return chosen
 
 
-def map_link(res: dict) -> str:
-    lat = res.get("latitude")
-    lon = res.get("longitude")
-    if lat is None or lon is None:
-        return ""
-    return f"https://www.google.com/maps?q={lat},{lon}"
+from src.geo_format import map_link, place_text
 
 
 def location_line(ip: str, res: dict) -> str:
-    place = ", ".join(p for p in (res.get("city"), res.get("country")) if p)
-    coords = ""
-    if res.get("latitude") is not None and res.get("longitude") is not None:
-        coords = f" ({res['latitude']}, {res['longitude']})"
+    place, coords = place_text(res)
     link = map_link(res)
     pin = f" {link}" if link else ""
     return f"{res.get('ip', ip)} - {place}{coords}{pin}"
@@ -157,6 +149,13 @@ def continuous_mode(
             raise typer.Exit(1)
 
     _run_async(run())
+
+
+@app.command()
+def gui():
+    """Open the desktop GUI: pick an interface, capture, see sender/meta/receiver IPs."""
+    from src.gui import launch
+    launch()
 
 
 @app.command()

@@ -69,7 +69,7 @@ class TestIPExtractorSTUNHandling:
         original_ip = 0xCBCF0A01  # 203.207.10.1
         xor_ip = original_ip ^ magic_cookie
 
-        ip_bytes = struct.pack("<I", xor_ip)
+        ip_bytes = struct.pack("!I", xor_ip)
         data = b"\x01\x00\x00" + ip_bytes
 
         result = extractor._parse_address_attribute(data, is_xor=True)
